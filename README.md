@@ -23,6 +23,12 @@ bash <(curl -Ls https://script.s7net.ir/pg-node/restore.sh)
 bash <(curl -Ls https://script.s7net.ir/shell/starfish.sh)
 ```
 
+### TurquoiseFish shell
+```bash
+bash <(curl -Ls https://script.s7net.ir/shell/TurquoiseFish.sh)
+```
+
+
 ### code server
 ```bash
 bash <(curl -Ls https://script.s7net.ir/tools/code-server.sh)
