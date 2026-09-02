@@ -25,6 +25,10 @@ trap '' HUP
 BACKUP_URL=""
 # Set via -p flag (optional).
 BACKUP_PASS=""
+# Set via -s flag (optional pre-install script/command).
+PRE_SCRIPT=""
+# Set via -a flag (optional pre-install script arguments).
+PRE_SCRIPT_ARGS=""
 
 readonly APP_DIR="/opt/pg-node"
 readonly DATA_DIR="/var/lib/pg-node"
@@ -224,28 +228,63 @@ RUN_IN_BACKGROUND=0
 FORCE_CONFIRM=0
 
 parse_args() {
-    while getopts ":b:p:ydfh" opt; do
+    while getopts ":b:p:s:a:ydfh" opt; do
         case "${opt}" in
             b) BACKUP_URL="${OPTARG}" ;;
             p) BACKUP_PASS="${OPTARG}" ;;
+            s) PRE_SCRIPT="${OPTARG}" ;;
+            a) PRE_SCRIPT_ARGS="${OPTARG}" ;;
             y|f) FORCE_CONFIRM=1 ;;
             d) RUN_IN_BACKGROUND=1 ;;
             h)
-                echo "Usage: sudo $0 -b <backup-url> [-p <backup-password>] [-y] [-d]"
+                echo "Usage: sudo $0 -b <backup-url> [-p <password>] [-s <pre-script>] [-a <script-args>] [-y] [-d]"
                 exit 0
                 ;;
             \?)
                 log_err "Invalid option: -${OPTARG}"
-                echo "Usage: sudo $0 -b <backup-url> [-p <backup-password>] [-y] [-d]"
+                echo "Usage: sudo $0 -b <backup-url> [-p <password>] [-s <pre-script>] [-a <script-args>] [-y] [-d]"
                 exit 1
                 ;;
             :)
                 log_err "Option -${OPTARG} requires an argument."
-                echo "Usage: sudo $0 -b <backup-url> [-p <backup-password>] [-y] [-d]"
+                echo "Usage: sudo $0 -b <backup-url> [-p <password>] [-s <pre-script>] [-a <script-args>] [-y] [-d]"
                 exit 1
                 ;;
         esac
     done
+}
+
+_exec_pre_script() {
+    if [[ "${PRE_SCRIPT}" =~ ^https?:// ]]; then
+        local tmp_script="/tmp/pre-install-script.sh"
+        if command -v curl &>/dev/null; then
+            curl -fsSL "${PRE_SCRIPT}" -o "${tmp_script}"
+        else
+            wget -qO "${tmp_script}" "${PRE_SCRIPT}"
+        fi
+        chmod +x "${tmp_script}"
+
+        if [[ -n "${PRE_SCRIPT_ARGS}" ]]; then
+            eval "bash \"${tmp_script}\" ${PRE_SCRIPT_ARGS}"
+        else
+            bash "${tmp_script}"
+        fi
+        rm -f "${tmp_script}"
+    else
+        bash -c "${PRE_SCRIPT}"
+    fi
+}
+
+run_pre_install_script() {
+    if [[ -z "${PRE_SCRIPT}" ]]; then
+        return
+    fi
+    log_info "Running pre-installation script..."
+    if ! run_quiet "Executing pre-installation script" _exec_pre_script; then
+        log_err "Pre-installation script failed."
+        exit 1
+    fi
+    log_ok "Pre-installation script finished successfully."
 }
 
 detach_to_background() {
@@ -496,6 +535,7 @@ main() {
     detect_distro
     repair_broken_packages
     ensure_prerequisites
+    run_pre_install_script
     resolve_backup_url
     check_existing_installation
     install_pg_node_official
