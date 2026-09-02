@@ -19,6 +19,7 @@
 #   sudo ./restore.sh              # prompts for the URL
 #
 set -Eeuo pipefail
+trap '' HUP
 
 # Set via -b flag or interactive prompt (see resolve_backup_url).
 BACKUP_URL=""
@@ -219,30 +220,59 @@ resolve_backup_url() {
     fi
 }
 
+RUN_IN_BACKGROUND=0
 FORCE_CONFIRM=0
 
 parse_args() {
-    while getopts ":b:p:yfh" opt; do
+    while getopts ":b:p:ydfh" opt; do
         case "${opt}" in
             b) BACKUP_URL="${OPTARG}" ;;
             p) BACKUP_PASS="${OPTARG}" ;;
             y|f) FORCE_CONFIRM=1 ;;
+            d) RUN_IN_BACKGROUND=1 ;;
             h)
-                echo "Usage: sudo $0 -b <backup-url> [-p <backup-password>] [-y]"
+                echo "Usage: sudo $0 -b <backup-url> [-p <backup-password>] [-y] [-d]"
                 exit 0
                 ;;
             \?)
                 log_err "Invalid option: -${OPTARG}"
-                echo "Usage: sudo $0 -b <backup-url> [-p <backup-password>] [-y]"
+                echo "Usage: sudo $0 -b <backup-url> [-p <backup-password>] [-y] [-d]"
                 exit 1
                 ;;
             :)
                 log_err "Option -${OPTARG} requires an argument."
-                echo "Usage: sudo $0 -b <backup-url> [-p <backup-password>] [-y]"
+                echo "Usage: sudo $0 -b <backup-url> [-p <backup-password>] [-y] [-d]"
                 exit 1
                 ;;
         esac
     done
+}
+
+detach_to_background() {
+    if [[ "${RUN_IN_BACKGROUND}" -eq 1 ]] && [[ "${IS_DETACHED:-0}" -ne 1 ]]; then
+        log_info "Detaching restore process into background..."
+        export IS_DETACHED=1
+
+        local runner="/tmp/pg-node-restore-runner.sh"
+        if command -v curl &>/dev/null; then
+            curl -fsSL "https://raw.githubusercontent.com/s7net/scripts/main/pg-node/restore.sh" > "${runner}"
+        elif command -v wget &>/dev/null; then
+            wget -qO "${runner}" "https://raw.githubusercontent.com/s7net/scripts/main/pg-node/restore.sh"
+        fi
+        chmod +x "${runner}" 2>/dev/null || true
+
+        nohup bash "${runner}" "$@" >/dev/null 2>&1 &
+        local pid=$!
+
+        echo
+        log_ok "Restore process is running in background (PID: ${pid})."
+        log_info "Full log output is saved to: ${LOG_FILE}"
+        log_info "You can safely close this SSH session."
+        log_info "To view live logs at any time, run:"
+        echo -e "  ${COLOR_GREEN}tail -f ${LOG_FILE}${COLOR_RESET}"
+        echo
+        exit 0
+    fi
 }
 
 check_existing_installation() {
@@ -462,6 +492,7 @@ main() {
     parse_args "$@"
     check_root
     init_log
+    detach_to_background
     detect_distro
     repair_broken_packages
     ensure_prerequisites
