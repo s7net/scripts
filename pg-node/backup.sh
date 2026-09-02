@@ -41,7 +41,7 @@ run_quiet() {
 
     echo "----- $(date '+%Y-%m-%d %H:%M:%S') :: ${desc} -----" >> "${LOG_FILE}"
 
-    ( "$@" ) >> "${LOG_FILE}" 2>&1 &
+    ( "$@" ) < /dev/null >> "${LOG_FILE}" 2>&1 &
     local pid=$!
 
     if [[ -t 1 ]]; then
