@@ -147,13 +147,41 @@ stop_stack() {
     STACK_STOPPED=1
 }
 
+CUSTOM_PASSWORD=""
+parse_args() {
+    while getopts ":p:h" opt; do
+        case "${opt}" in
+            p) CUSTOM_PASSWORD="${OPTARG}" ;;
+            h)
+                echo "Usage: sudo $0 [-p <custom-password>]"
+                exit 0
+                ;;
+            \?)
+                log_err "Invalid option: -${OPTARG}"
+                echo "Usage: sudo $0 [-p <custom-password>]"
+                exit 1
+                ;;
+            :)
+                log_err "Option -${OPTARG} requires an argument."
+                echo "Usage: sudo $0 [-p <custom-password>]"
+                exit 1
+                ;;
+        esac
+    done
+}
+
 # Generates a random 64-character password made only of upper/lower case
-# letters and digits (no symbols), as requested.
+# letters and digits (no symbols), unless custom password provided via -p.
 BACKUP_PASSWORD=""
 generate_password() {
-    BACKUP_PASSWORD="$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 64)"
-    if [[ "${#BACKUP_PASSWORD}" -ne 64 ]]; then
-        log_err "Failed to generate a 64-character password."
+    if [[ -n "${CUSTOM_PASSWORD}" ]]; then
+        BACKUP_PASSWORD="${CUSTOM_PASSWORD}"
+    else
+        BACKUP_PASSWORD="$(LC_ALL=C dd if=/dev/urandom bs=512 count=1 2>/dev/null | LC_ALL=C tr -dc 'A-Za-z0-9' | head -c 64)"
+    fi
+
+    if [[ "${#BACKUP_PASSWORD}" -lt 1 ]]; then
+        log_err "Failed to generate backup password."
         exit 1
     fi
 }
@@ -204,6 +232,7 @@ print_summary() {
 }
 
 main() {
+    parse_args "$@"
     check_root
     init_log
     check_docker
