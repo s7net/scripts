@@ -22,10 +22,12 @@ set -Eeuo pipefail
 
 # Set via -b flag or interactive prompt (see resolve_backup_url).
 BACKUP_URL=""
+# Set via -p flag (optional).
+BACKUP_PASS=""
 
 readonly APP_DIR="/opt/pg-node"
 readonly DATA_DIR="/var/lib/pg-node"
-readonly TMP_ARCHIVE="/tmp/pg-node-backup.tar.gz"
+readonly TMP_ARCHIVE="/tmp/pg-node-backup.archive"
 readonly STARTUP_WAIT_SECONDS=10
 readonly LOG_FILE="/var/log/pg-node-restore.log"
 readonly PG_NODE_INSTALLER_URL="https://github.com/PasarGuard/scripts/raw/main/pg-node.sh"
@@ -142,14 +144,25 @@ repair_broken_packages() {
     log_ok "Package manager state is healthy."
 }
 
-# The official installer bootstraps itself with curl.
-ensure_curl() {
-    if command -v curl &>/dev/null; then
-        return
-    fi
+# Ensures required tools (curl, sudo, cron, unzip, tar) are installed before restore runs.
+ensure_prerequisites() {
+    log_info "Checking prerequisite packages..."
     export DEBIAN_FRONTEND=noninteractive
-    run_quiet "Updating package lists" apt-get update -y
-    run_quiet "Installing curl" apt-get install -y curl
+
+    local missing=()
+    command -v curl  &>/dev/null || missing+=("curl")
+    command -v sudo  &>/dev/null || missing+=("sudo")
+    command -v cron  &>/dev/null || command -v crontab &>/dev/null || missing+=("cron")
+    command -v unzip &>/dev/null || missing+=("unzip")
+    command -v tar   &>/dev/null || missing+=("tar")
+
+    if [[ "${#missing[@]}" -gt 0 ]]; then
+        log_info "Installing missing prerequisite(s): ${missing[*]}"
+        run_quiet "Updating package lists" apt-get update -y
+        run_quiet "Installing ${missing[*]}" apt-get install -y "${missing[@]}"
+    fi
+
+    log_ok "All prerequisite packages are available."
 }
 
 # Runs the official PasarGuard pg-node installer non-interactively.
@@ -207,21 +220,22 @@ resolve_backup_url() {
 }
 
 parse_args() {
-    while getopts ":b:h" opt; do
+    while getopts ":b:p:h" opt; do
         case "${opt}" in
             b) BACKUP_URL="${OPTARG}" ;;
+            p) BACKUP_PASS="${OPTARG}" ;;
             h)
-                echo "Usage: sudo $0 -b <backup-url>"
+                echo "Usage: sudo $0 -b <backup-url> [-p <backup-password>]"
                 exit 0
                 ;;
             \?)
                 log_err "Invalid option: -${OPTARG}"
-                echo "Usage: sudo $0 -b <backup-url>"
+                echo "Usage: sudo $0 -b <backup-url> [-p <backup-password>]"
                 exit 1
                 ;;
             :)
                 log_err "Option -${OPTARG} requires an argument."
-                echo "Usage: sudo $0 -b <backup-url>"
+                echo "Usage: sudo $0 -b <backup-url> [-p <backup-password>]"
                 exit 1
                 ;;
         esac
@@ -259,8 +273,40 @@ download_backup() {
     log_ok "Backup downloaded: ${TMP_ARCHIVE}"
 }
 
+_extract_archive() {
+    # Check if archive is a ZIP file (either unencrypted or testable without password)
+    if unzip -t "${TMP_ARCHIVE}" &>/dev/null; then
+        if [[ -n "${BACKUP_PASS}" ]]; then
+            unzip -o -P "${BACKUP_PASS}" "${TMP_ARCHIVE}" -d /
+        else
+            unzip -o "${TMP_ARCHIVE}" -d /
+        fi
+    # If unzip -t fails but password is provided, try extracting with password
+    elif [[ -n "${BACKUP_PASS}" ]] && unzip -o -P "${BACKUP_PASS}" -t "${TMP_ARCHIVE}" &>/dev/null; then
+        unzip -o -P "${BACKUP_PASS}" "${TMP_ARCHIVE}" -d /
+    # Check magic bytes for ZIP header (PK)
+    elif [[ "$(head -c 2 "${TMP_ARCHIVE}" 2>/dev/null)" == "PK" ]]; then
+        if [[ -n "${BACKUP_PASS}" ]]; then
+            unzip -o -P "${BACKUP_PASS}" "${TMP_ARCHIVE}" -d /
+        else
+            if ! unzip -o "${TMP_ARCHIVE}" -d /; then
+                echo "ZIP extraction failed. Password may be required (-p <password>)." >&2
+                return 1
+            fi
+        fi
+    else
+        tar -xzpf "${TMP_ARCHIVE}" -C /
+    fi
+}
+
 extract_backup() {
-    run_quiet "Extracting backup (replacing default config)" tar -xzpf "${TMP_ARCHIVE}" -C /
+    if ! run_quiet "Extracting backup (replacing default config)" _extract_archive; then
+        log_err "Extraction failed."
+        if [[ -z "${BACKUP_PASS}" ]]; then
+            log_warn "If your backup is password-protected, pass the password using: sudo $0 -b <URL> -p <password>"
+        fi
+        exit 1
+    fi
 }
 
 start_stack() {
@@ -383,7 +429,7 @@ main() {
     init_log
     detect_distro
     repair_broken_packages
-    ensure_curl
+    ensure_prerequisites
     install_pg_node_official
     stop_default_stack
     detect_downloader
