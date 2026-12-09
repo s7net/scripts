@@ -43,9 +43,12 @@ V6_G=()
 
 if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
   C_R=$'\e[31m' C_G=$'\e[32m' C_Y=$'\e[33m' C_B=$'\e[1m' C_D=$'\e[2m' C_0=$'\e[0m'
+  C_C=$'\e[36m' C_M=$'\e[35m' C_BL=$'\e[34m'
 else
-  C_R="" C_G="" C_Y="" C_B="" C_D="" C_0=""
+  C_R="" C_G="" C_Y="" C_B="" C_D="" C_0="" C_C="" C_M="" C_BL=""
 fi
+# readline (read -e) needs escape codes wrapped in \001..\002 to measure the prompt.
+rl() { if [[ -n $1 ]]; then printf '\001%s\002' "$1"; fi; }
 
 # ---------------------------------------------------------------- output ----
 
@@ -406,6 +409,15 @@ scan_other_netplan() {
   done
 }
 
+# True if IP is in another netplan file (after scan_other_netplan); REPLY = that file.
+in_other_netplan() {
+  local e
+  for e in "${OTHER_ADDR[@]}"; do
+    if [[ ${e%%|*} == "$1" ]]; then e=${e#*|}; REPLY=${e%%|*}; return 0; fi
+  done
+  return 1
+}
+
 # dup_check IP [SKIP_DB_INDEX] [OWN_IFACE] → 0 if free, else 1 with DUP_MSG.
 dup_check() {
   local ip=$1 skip=${2:--1} own_if=${3:-} i e a f dev l
@@ -612,10 +624,16 @@ commit() {
 
   # netplan apply usually leaves removed addresses on the interface: delete them.
   live_load
+  scan_other_netplan
   for t in "${old[@]}"; do
     if in_list "$t" "${new[@]}"; then continue; fi
     IFS='|' read -r addr p ifc <<< "$t"
     [[ -n ${LIVE_STATE["$ifc|$addr|$p"]:-} ]] || continue
+    # Another netplan file still configures it: leave it alone.
+    if in_other_netplan "$addr"; then
+      info "Kept $addr/$p on $ifc: it is still configured in $REPLY"
+      continue
+    fi
     if ip addr del "$addr/$p" dev "$ifc" 2>/dev/null; then
       info "Removed stale address $addr/$p from $ifc"
       if printf '%s\n' "${new[@]}" | grep -q "^$addr|"; then readd=1; fi
@@ -674,7 +692,7 @@ res() {
 test_one() {
   local ip=$1 p=$2 ifc=$3 st rc=0 present=0 netfail=0 deadline t ok_t="" out url
   local -a targets
-  printf '%sTesting %s/%s on %s%s\n' "$C_B" "$ip" "$p" "$ifc" "$C_0"
+  printf '%s%s▶ Testing%s %s%s/%s%s on %s%s%s\n' "$C_B" "$C_C" "$C_0" "$C_B" "$ip" "$p" "$C_0" "$C_BL" "$ifc" "$C_0"
   deadline=$(( SECONDS + DAD_TIMEOUT ))
   while :; do
     live_load; live_state "$ip" "$p" "$ifc"; st=$REPLY
@@ -790,12 +808,14 @@ cmd_list() {
     if (( ${#DB_IF[i]} > wf )); then wf=${#DB_IF[i]}; fi
     if (( ${#DB_LBL[i]} > wl )); then wl=${#DB_LBL[i]}; fi
   done
-  printf '%s%3s  %-*s  %-6s  %-*s  %-10s  %-*s  %s%s\n' "$C_B" "#" "$wi" IP PREFIX "$wf" IFACE LIVE "$wl" LABEL CREATED "$C_0"
+  printf '%s%s%3s  %-*s  %-6s  %-*s  %-11s  %-*s  %s%s\n' "$C_B" "$C_C" "#" "$wi" IP PREFIX "$wf" IFACE LIVE "$wl" LABEL CREATED "$C_0"
   for i in "${!DB_IP[@]}"; do
     live_state "${DB_IP[i]}" "${DB_PFX[i]}" "${DB_IF[i]}"; st=$REPLY
     c=$C_R; if [[ $st == up ]]; then c=$C_G; elif [[ $st == tentative ]]; then c=$C_Y; fi
-    printf '%3s  %-*s  %-6s  %-*s  %s%-10s%s  %-*s  %s\n' "$(( i + 1 ))" "$wi" "${DB_IP[i]}" "/${DB_PFX[i]}" \
-      "$wf" "${DB_IF[i]}" "$c" "$st" "$C_0" "$wl" "${DB_LBL[i]:--}" "$(fmt_time "${DB_CR[i]}")"
+    printf '%s%3s%s  %s%-*s%s  %s%-6s%s  %s%-*s%s  %s● %-9s%s  %s%-*s%s  %s%s%s\n' \
+      "$C_D" "$(( i + 1 ))" "$C_0" "$C_B" "$wi" "${DB_IP[i]}" "$C_0" "$C_D" "/${DB_PFX[i]}" "$C_0" \
+      "$C_BL" "$wf" "${DB_IF[i]}" "$C_0" "$c" "$st" "$C_0" "$C_M" "$wl" "${DB_LBL[i]:--}" "$C_0" \
+      "$C_D" "$(fmt_time "${DB_CR[i]}")" "$C_0"
   done
 }
 
@@ -816,9 +836,19 @@ cmd_show() {
       "$(json_str "${DB_CR[i]}")" "$(json_str "${DB_UP[i]}")" "$(json_str "$yl")"
     return 0
   fi
-  printf '%-10s %s\n' "IP:" "${DB_IP[i]}" "Prefix:" "/${DB_PFX[i]}" "Interface:" "${DB_IF[i]}" \
-    "Label:" "${DB_LBL[i]:--}" "Created:" "$(fmt_time "${DB_CR[i]}")" "Updated:" "$(fmt_time "${DB_UP[i]}")" \
-    "Live:" "$st" "Live on:" "${LIVE_IP[${DB_IP[i]}]:-nowhere}" "YAML:" "$yl" "File:" "$NETPLAN_FILE"
+  local c=$C_R
+  if [[ $st == up ]]; then c=$C_G; elif [[ $st == tentative ]]; then c=$C_Y; fi
+  kv() { printf '%s%-10s%s %s\n' "$C_C" "$1" "$C_0" "$2"; }
+  kv "IP:" "$C_B${DB_IP[i]}$C_0"
+  kv "Prefix:" "/${DB_PFX[i]}"
+  kv "Interface:" "$C_BL${DB_IF[i]}$C_0"
+  kv "Label:" "$C_M${DB_LBL[i]:--}$C_0"
+  kv "Created:" "$(fmt_time "${DB_CR[i]}")"
+  kv "Updated:" "$(fmt_time "${DB_UP[i]}")"
+  kv "Live:" "$c● $st$C_0"
+  kv "Live on:" "${LIVE_IP[${DB_IP[i]}]:-nowhere}"
+  kv "YAML:" "$C_D$yl$C_0"
+  kv "File:" "$NETPLAN_FILE"
 }
 
 cmd_update() {
@@ -913,7 +943,7 @@ cmd_check() {
     esac
   }
   db_load; live_load; scan_other_netplan
-  printf '%sfloat %s health check%s\n' "$C_B" "$FLOAT_VERSION" "$C_0"
+  printf '%s%s▶ float %s health check%s\n' "$C_B" "$C_C" "$FLOAT_VERSION" "$C_0"
   if [[ -f $DB_FILE ]]; then chk ok database "$DB_FILE (${#DB_IP[@]} IPs)"; else chk warn database "$DB_FILE does not exist yet"; fi
   if (( ${#DB_IP[@]} == 0 )); then
     if [[ -e $NETPLAN_FILE ]]; then chk fail yaml "$NETPLAN_FILE exists but the database is empty (run 'float import' or 'float apply')"
@@ -1004,7 +1034,7 @@ cmd_backups() {
   local d id n desc
   local -a ds=("$BACKUP_DIR"/*/)
   if (( ${#ds[@]} == 0 )); then info "No backups yet."; return 0; fi
-  printf '%s%-18s  %4s  %s%s\n' "$C_B" ID IPS "STATE BEFORE" "$C_0"
+  printf '%s%s%-18s  %4s  %s%s\n' "$C_B" "$C_C" ID IPS "STATE BEFORE" "$C_0"
   for d in "${ds[@]}"; do
     d=${d%/}; id=${d##*/} n=0 desc=""
     if [[ -f $d/floating-ips.db ]]; then n=$(grep -c '^[^#]' "$d/floating-ips.db" || true); fi
@@ -1088,8 +1118,10 @@ cmd_uninstall() {
 # ask VAR PROMPT [DEFAULT] — EOF cancels the action.
 ask() {
   local _a
-  if [[ -n ${3:-} ]]; then read -r -e -p "$2 [$3]: " _a || exit 130
-  else read -r -e -p "$2: " _a || exit 130; fi
+  local q
+  q="$(rl "$C_B$C_C")?$(rl "$C_0") $(rl "$C_B")$2$(rl "$C_0")"
+  if [[ -n ${3:-} ]]; then read -r -e -p "$q $(rl "$C_D")[$3]$(rl "$C_0"): " _a || exit 130
+  else read -r -e -p "$q: " _a || exit 130; fi
   printf -v "$1" '%s' "${_a:-${3:-}}"
 }
 
@@ -1099,7 +1131,8 @@ pick_ip() {
   db_load
   if (( ${#DB_IP[@]} == 0 )); then info "No floating IPs configured."; return 1; fi
   for i in "${!DB_IP[@]}"; do
-    printf ' %2d) %s/%s on %s%s\n' "$(( i + 1 ))" "${DB_IP[i]}" "${DB_PFX[i]}" "${DB_IF[i]}" "${DB_LBL[i]:+  ($C_D${DB_LBL[i]}$C_0)}"
+    printf ' %s%s%2d)%s %s%s%s%s/%s%s on %s%s%s%s\n' "$C_B" "$C_C" "$(( i + 1 ))" "$C_0" "$C_B" "${DB_IP[i]}" "$C_0" \
+      "$C_D" "${DB_PFX[i]}" "$C_0" "$C_BL" "${DB_IF[i]}" "$C_0" "${DB_LBL[i]:+  $C_M${DB_LBL[i]}$C_0}"
   done
   while :; do
     ask ans "$1"
@@ -1201,9 +1234,37 @@ menu_header() {
     live_state "${DB_IP[i]}" "${DB_PFX[i]}" "${DB_IF[i]}"
     if [[ $REPLY == up ]]; then live=$(( live + 1 )); fi
   done
-  printf '\n%sfloat %s%s — Hetzner Cloud Floating IP manager\n' "$C_B" "$FLOAT_VERSION" "$C_0"
-  printf ' Host: %s   Default interface: %s   Floating IPs: %d (%d live)\n\n' \
-    "$(hostname 2>/dev/null || uname -n)" "$(default_iface)" "${#DB_IP[@]}" "$live"
+  local lc=$C_G n=${#DB_IP[@]} rule="━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  if (( live < n )); then lc=$C_Y; fi
+  if (( n > 0 && live == 0 )); then lc=$C_R; fi
+  printf '\n%s%s%s\n' "$C_BL" "$rule" "$C_0"
+  printf ' %s%sfloat%s %sv%s%s  %sHetzner Cloud Floating IP manager%s\n' "$C_B" "$C_C" "$C_0" "$C_D" "$FLOAT_VERSION" "$C_0" "$C_B" "$C_0"
+  printf '%s%s%s\n' "$C_BL" "$rule" "$C_0"
+  printf ' %sHost%s %s%s%s   %sInterface%s %s%s%s   %sIPs%s %s%d%s   %sLive%s %s%d/%d%s\n\n' \
+    "$C_D" "$C_0" "$C_B" "$(hostname 2>/dev/null || uname -n)" "$C_0" \
+    "$C_D" "$C_0" "$C_B" "$(default_iface)" "$C_0" \
+    "$C_D" "$C_0" "$C_B" "$n" "$C_0" \
+    "$C_D" "$C_0" "$lc$C_B" "$live" "$n" "$C_0"
+}
+
+# menu_item NUMBER TEXT [COLOR]
+menu_item() { printf ' %s%s%2s)%s %s%s%s\n' "$C_B" "$C_C" "$1" "$C_0" "${3:-}" "$2" "$C_0"; }
+
+menu_items() {
+  menu_item 1 "List floating IPs"
+  menu_item 2 "Add floating IP"
+  menu_item 3 "Edit floating IP"
+  menu_item 4 "Delete floating IP"
+  menu_item 5 "Test floating IP(s)"
+  printf '%s     ─ ─ ─%s\n' "$C_D" "$C_0"
+  menu_item 6 "Apply / sync config"
+  menu_item 7 "Health check"
+  menu_item 8 "Backups & rollback"
+  menu_item 9 "Import existing config"
+  menu_item 10 "Remove ALL floating IPs" "$C_R"
+  printf '%s     ─ ─ ─%s\n' "$C_D" "$C_0"
+  menu_item 0 "Exit" "$C_D"
+  printf '\n'
 }
 
 menu_action() {
@@ -1242,20 +1303,8 @@ menu() {
   while :; do
     trap 'printf "\n"; exit 0' INT
     menu_header
-    cat <<'EOF'
- 1) List floating IPs
- 2) Add floating IP
- 3) Edit floating IP
- 4) Delete floating IP
- 5) Test floating IP(s)
- 6) Apply / sync config
- 7) Health check
- 8) Backups & rollback
- 9) Import existing config
-10) Remove ALL floating IPs
- 0) Exit
-EOF
-    if ! read -r -p "Choose an option: " c; then printf '\n'; exit 0; fi
+    menu_items
+    if ! read -r -p "${C_B}${C_C}›${C_0} ${C_B}Choose an option:${C_0} " c; then printf '\n'; exit 0; fi
     trap ':' INT
     c=${c// /}
     case $c in
@@ -1264,7 +1313,7 @@ EOF
       "") continue ;;
       *) warn "Invalid choice: $c"; continue ;;
     esac
-    read -r -p "Press Enter to continue..." _ || true
+    read -r -p "${C_D}Press Enter to continue...${C_0}" _ || true
   done
 }
 
