@@ -853,7 +853,7 @@ cmd_update() {
   DB_IP[i]=$nip DB_PFX[i]=$np DB_IF[i]=$nif DB_LBL[i]=$nl DB_UP[i]=$(utc_now)
   mktmp; db_dump "$REPLY"
   commit "$REPLY" "update $old_ip/$old_p on $old_if"
-  ok "Updated $old_ip/$old_p ($old_if) → $nip/$np ($nif)${nl:+, label '$nl'}."
+  ok "Updated $old_ip/$old_p ($old_if) → $nip/$np ($nif)${nl:+, label \"$nl\"}."
   if [[ $nip != "$old_ip" || $np != "$old_p" || $nif != "$old_if" ]] && (( ! OPT_NO_APPLY && ! OPT_NO_TEST )); then
     test_one "$nip" "$np" "$nif" || true
   fi
