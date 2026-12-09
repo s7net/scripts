@@ -33,3 +33,8 @@ bash <(curl -Ls https://script.s7net.ir/shell/TurquoiseFish.sh)
 ```bash
 bash <(curl -Ls https://script.s7net.ir/tools/code-server.sh)
 ```
+
+### float
+```bash
+bash <(curl -Ls https://raw.githubusercontent.com/s7net/scripts/refs/heads/main/tools/float.sh)
+```
